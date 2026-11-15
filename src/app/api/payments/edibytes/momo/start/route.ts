@@ -14,13 +14,16 @@ interface Body {
 }
 
 /**
- * Ghana MoMo deposit via Edibytes. Opens the payment — which texts the player
- * a verification code — and writes a pending row keyed on our reference, the
- * only thing the status poll needs, since Edibytes verifies by reference
- * rather than by an id of its own.
+ * Ghana MoMo deposit via Edibytes (AlphaPay), on their HOSTED checkout: we
+ * open the payment without a phone number, they answer with a checkout_url,
+ * and the player enters their own number and approves on AlphaPay's page.
+ * A pending row keyed on our reference is written before redirecting — the
+ * only thing the return poll and the reconcile sweep need, since Edibytes
+ * verifies by reference rather than by an id of its own.
  *
- * No prompt has gone to the handset yet when this returns `otpRequired`. The
- * charge is dispatched by /edibytes/otp once the code comes back.
+ * A request that still carries a phone number (an old client bundle) gets
+ * the previous in-app flow: initialize texts a code, /edibytes/otp
+ * dispatches the real charge once it comes back.
  */
 export async function POST(request: Request) {
   let body: Body
@@ -34,13 +37,14 @@ export async function POST(request: Request) {
   const amount = Number(body.amount)
   const phone = (body.phone ?? '').trim()
   const network = (body.network ?? '').toLowerCase()
+  // No number sent = the player pays on AlphaPay's own checkout page.
+  const hosted = !phone
 
   if (!userId) return NextResponse.json({ error: 'userId required' }, { status: 400 })
   if (!Number.isFinite(amount) || amount <= 0) {
     return NextResponse.json({ error: 'amount must be > 0' }, { status: 400 })
   }
-  if (!phone) return NextResponse.json({ error: 'mobile money number required' }, { status: 400 })
-  if (!['mtn', 'vod', 'atl'].includes(network)) {
+  if (!hosted && !['mtn', 'vod', 'atl'].includes(network)) {
     return NextResponse.json({ error: 'pick a valid network' }, { status: 400 })
   }
 
@@ -72,13 +76,25 @@ export async function POST(request: Request) {
       currency: user.currency,
       email,
       name: user.name || 'Customer',
-      phone,
-      callbackUrl: `${origin}/account`,
+      phone: phone || undefined,
+      // The return lands back on the account page, which looks up this exact
+      // reference, credits it, and shows the result banner.
+      callbackUrl: `${origin}/account?edibytes=back&reference=${encodeURIComponent(reference)}`,
     })
   } catch (e) {
     console.error('[edibytes/momo/start] start failed:', e)
     return NextResponse.json(
       { error: e instanceof Error ? e.message : 'could not start your payment' },
+      { status: 502 },
+    )
+  }
+
+  if (hosted && !started.checkoutUrl) {
+    // Their hosted page is the only way a player without an in-app number
+    // can approve; without a URL there is nothing to send them to.
+    console.error('[edibytes/momo/start] no checkout_url in hosted start', started)
+    return NextResponse.json(
+      { error: 'Could not open the secure checkout. Please try again.' },
       { status: 502 },
     )
   }
@@ -93,16 +109,23 @@ export async function POST(request: Request) {
       provider: 'edibytes',
       currency: user.currency,
       metadata: {
-        flow: 'momo-edibytes',
+        flow: hosted ? 'momo-edibytes-hosted' : 'momo-edibytes',
         edibytesId: started.id,
         network: body.network,
         purpose: 'deposit',
         userName: user.name,
-        userPhone: phone,
+        userPhone: phone || undefined,
       },
     })
   } catch (e) {
     console.error('[edibytes/momo/start] pending ledger write failed:', e)
+  }
+
+  if (hosted) {
+    return NextResponse.json(
+      { reference: started.reference, status: 'redirect', url: started.checkoutUrl },
+      { status: 201 },
+    )
   }
 
   return NextResponse.json(

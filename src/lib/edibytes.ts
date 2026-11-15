@@ -104,6 +104,9 @@ export interface EdibytesStart {
   reference: string
   /** True when a code was texted and the charge waits on it. */
   otpRequired: boolean
+  /** AlphaPay's hosted payment page, handed back when we start without a
+   *  phone number. The player enters their own number and approves there. */
+  checkoutUrl?: string
   /** Their wording for what the player should do next, when they give it. */
   message?: string
 }
@@ -120,7 +123,9 @@ export async function startGhanaMomo(input: {
   currency: string
   email: string
   name: string
-  phone: string
+  /** Omit to use AlphaPay's hosted checkout: initialize then answers with a
+   *  checkout_url instead of texting a code to a number we supplied. */
+  phone?: string
   callbackUrl: string
 }): Promise<EdibytesStart> {
   const key = getSecretKey()
@@ -137,8 +142,9 @@ export async function startGhanaMomo(input: {
       name: input.name,
       // With the number supplied, initialize texts the verification code
       // itself rather than handing back a page for the player to go and
-      // enter it on. That is what keeps this on our own screen.
-      phone_number: localGhanaNumber(input.phone),
+      // enter it on. WITHOUT it, they answer with the checkout_url of
+      // their hosted page instead — the flow the site uses now.
+      phone_number: input.phone ? localGhanaNumber(input.phone) : undefined,
       callback_url: input.callbackUrl,
     }),
     cache: 'no-store',
@@ -163,10 +169,17 @@ export async function startGhanaMomo(input: {
   const reference = String(pick(json, 'data.reference', 'reference') ?? input.reference)
   const status = String(pick(json, 'data.status', 'status') ?? '').toLowerCase()
   const message = pick(json, 'data.message', 'message') as string | undefined
+  const checkoutUrl = pick(
+    json,
+    'data.checkout_url', 'checkout_url',
+    'data.authorization_url', 'authorization_url',
+    'data.payment_url', 'payment_url',
+  )
 
   return {
     id: id ? String(id) : undefined,
     reference,
+    checkoutUrl: checkoutUrl ? String(checkoutUrl) : undefined,
     // 'otp_required' is the documented answer when a code has been texted.
     // Anything else means this merchant has OTP switched off and the prompt
     // is already on its way to the handset.

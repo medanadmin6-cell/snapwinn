@@ -152,6 +152,34 @@ export default function AccountPage() {
     void refresh();
   }, [refresh]);
 
+  // AlphaPay (Edibytes) hosted-checkout return (?edibytes=back&reference=...).
+  // Unlike the others, the gateway doesn't say how it went in the URL, so the
+  // status endpoint is asked once — which also verifies and credits the
+  // payment — before the banner is chosen.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (!params.get("edibytes")) return;
+    const reference = params.get("reference");
+    window.history.replaceState(null, "", window.location.pathname);
+    const finish = (ok: boolean) => {
+      setReturnMsg({
+        ok,
+        text: ok
+          ? "Deposit successful — your balance has been updated."
+          : "Your deposit wasn't completed. If you were charged, it'll reflect shortly.",
+      });
+      void refresh();
+    };
+    if (!reference) {
+      finish(false);
+      return;
+    }
+    fetch(`/api/payments/edibytes/momo/status?reference=${encodeURIComponent(reference)}`)
+      .then((r) => r.json())
+      .then((d) => finish(d.status === "success" || d.status === "already-credited"))
+      .catch(() => finish(false));
+  }, [refresh]);
+
   function signOut() {
     clearUserSession();
     router.push("/login");
@@ -491,18 +519,18 @@ function PaymentModal({
   // MoMo flow); Nigeria uses a bank-transfer virtual account.
   const usePayseed = getCountryForCurrency(cc).gateway === "payseed";
   const usePayseedMomo = usePayseed && cc === "GHS";
-  // Edibytes — Ghana MoMo charged on our own screen. Their hosted page exists,
-  // but the prompt call behind its "Pay now" button is public, so we send it
-  // ourselves and the player never leaves us.
+  // Edibytes (AlphaPay) — Ghana MoMo on THEIR hosted checkout page: the player
+  // is redirected there, enters their own number and approves, then lands back
+  // here where the return handler credits by reference.
   const useEdibytesMomo = getCountryForCurrency(cc).gateway === "edibytes" && cc === "GHS";
   const usePayseedBank = usePayseed && cc !== "GHS";
   // In-app MoMo UI (network picker + phone) is shared by the Flutterwave and
   // PaySeed Ghana flows.
-  const useMomoForm = useFlutterwaveMomo || usePayseedMomo || useEdibytesMomo;
-  // Hosted redirect checkouts (Moolre, Korapay, Flutterwave-NG) skip the
-  // agent-account + screenshot UI: the player pays on the gateway page and we
-  // credit on return.
-  const useHostedCheckout = useMoolre || useKorapay || useFlutterwaveHosted;
+  const useMomoForm = useFlutterwaveMomo || usePayseedMomo;
+  // Hosted redirect checkouts (Moolre, Korapay, Flutterwave-NG, AlphaPay) skip
+  // the agent-account + screenshot UI: the player pays on the gateway page and
+  // we credit on return.
+  const useHostedCheckout = useMoolre || useKorapay || useFlutterwaveHosted || useEdibytesMomo;
   const minDeposit = minOverride ?? getMinFirstDeposit(userCountry);
   // Show the deposit accounts for the user's country; fall back to all if none
   // are configured for their country (so deposits are never blocked).
@@ -750,42 +778,32 @@ function PaymentModal({
     setError("Still waiting for confirmation. If you approved the payment, your balance will update once it settles — refresh in a minute.");
   }
 
+  // AlphaPay hosted checkout: mint the payment, then send the player to
+  // AlphaPay's own page to enter their number and approve. The callback
+  // brings them back here with ?edibytes=back&reference=…, where the return
+  // handler verifies and credits; the reconcile sweep is the backstop if
+  // they close the tab instead of redirecting.
   async function depositEdibytesMomo() {
-    if (!phone.trim()) {
-      setError("Enter your mobile money number.");
-      return;
-    }
     setError(null);
     setBusy(true);
-    setStatus("Starting mobile money deposit…");
+    setStatus("Opening secure checkout…");
     try {
       const res = await fetch("/api/payments/edibytes/momo/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId: user.id, amount: amt, phone: phone.trim(), network }),
+        body: JSON.stringify({ userId: user.id, amount: amt }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.reference) {
+      if (!res.ok || !data.url) {
         console.error("[deposit] edibytes momo start failed:", data.error);
         setDiag(`Gateway: ${data.error ?? `HTTP ${res.status}`}`);
         setError(depositStartMessage(data.error));
+        setBusy(false);
         return;
       }
-      // By default Edibytes texts a code first and sends nothing to the
-      // handset until it comes back, so this hands off to the shared OTP
-      // step rather than polling. A merchant with OTP switched off answers
-      // 'pending' instead, and then the prompt is already on its way.
-      if (data.otpRequired) {
-        setOtpGateway("edibytes");
-        setOtpRef(data.reference as string);
-        setStatus(data.instruction || "Enter the code we just texted you.");
-        return;
-      }
-      setStatus(data.instruction || approvalHint);
-      await pollEdibytesMomo(data.reference);
+      window.location.assign(data.url as string);
     } catch {
       setError("Network error — please try again.");
-    } finally {
       setBusy(false);
     }
   }
@@ -1319,7 +1337,7 @@ function PaymentModal({
               </>
               ) : useHostedCheckout ? (
               <div className="rounded-xl border border-[var(--color-brand)]/30 bg-[var(--color-surface-2)] px-3.5 py-3.5">
-                {useMoolre && (
+                {(useMoolre || useEdibytesMomo) && (
                   <div className="flex items-center gap-2">
                     {NETWORKS.map((n) => (
                       /* eslint-disable-next-line @next/next/no-img-element */
@@ -1327,7 +1345,7 @@ function PaymentModal({
                     ))}
                   </div>
                 )}
-                <p className={cn("text-[12px] text-[var(--color-ink-dim)] leading-snug", useMoolre && "mt-2.5")}>
+                <p className={cn("text-[12px] text-[var(--color-ink-dim)] leading-snug", (useMoolre || useEdibytesMomo) && "mt-2.5")}>
                   {useKorapay
                     ? "Continue to the secure checkout to pay with mobile money, card or bank transfer — your balance updates automatically once paid."
                     : "Continue to the secure page to pay with MTN MoMo, Telecel Cash or AirtelTigo Money — your balance updates automatically once paid."}
