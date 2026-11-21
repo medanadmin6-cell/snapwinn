@@ -136,13 +136,14 @@ export const tickerItems = [
 ];
 
 export const promos = [
-  { tone: "gold",    eyebrow: "⚡ Welcome Bonus",    title: "100% Match Bonus",      sub: "Up to GH₵ 500 on your first deposit.", cta: "Claim Now",  href: "/account", image: "/won_trophy_image.png" },
-  { tone: "amber",   eyebrow: "🛡️ Acca Insurance",   title: "One Leg Down? Refund.", sub: "5+ selection accumulators covered.",   cta: "Learn More", href: "/account" },
-  { tone: "emerald", eyebrow: "🎯 Same Game Parlay", title: "Build From One Match",  sub: "Combine markets into one slip.",       cta: "Build Bet",  href: "/", image: "/photo_2026-07-09_12-07-16-removebg-preview.png" },
-  { tone: "sky",     eyebrow: "📊 Daily Boost",      title: "Enhanced Odds",         sub: "Selected markets boosted ×2 today.",   cta: "View All",   href: "/" },
+  { tone: "gold",    eyebrow: "Welcome Bonus",    icon: "gift",        title: "100% Match Bonus",      sub: "Up to GH₵ 500 on your first deposit.", cta: "Claim Now",  href: "/account", image: "/won_trophy_image.png" },
+  { tone: "amber",   eyebrow: "Acca Insurance",   icon: "shield",      title: "One Leg Down? Refund.", sub: "5+ selection accumulators covered.",   cta: "Learn More", href: "/account", image: "/promos/acca-shield.jpg" },
+  { tone: "emerald", eyebrow: "Same Game Parlay", icon: "layers",      title: "Build From One Match",  sub: "Combine markets into one slip.",       cta: "Build Bet",  href: "/",        image: "/photo_2026-07-09_12-07-16-removebg-preview.png" },
+  { tone: "sky",     eyebrow: "Daily Boost",      icon: "trending-up", title: "Enhanced Odds",         sub: "Selected markets boosted ×2 today.",   cta: "View All",   href: "/",        image: "/promos/daily-boost.jpg" },
 ] satisfies {
   tone: string;
   eyebrow: string;
+  icon: "gift" | "shield" | "layers" | "trending-up";
   title: string;
   sub: string;
   cta: string;

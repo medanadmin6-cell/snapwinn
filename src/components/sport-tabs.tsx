@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { sports } from "@/lib/data";
 import { cn } from "@/lib/utils";
+import { SportIcon } from "./sport-icons";
 
 /**
  * Sport selector. Underline-active tabs in a solid bar — the sportsbook
@@ -26,7 +27,10 @@ export function SportTabs() {
                 on ? "text-[var(--color-ink)]" : "text-[var(--color-ink-dim)] hover:text-[var(--color-ink)]",
               )}
             >
-              <span className={cn("transition-opacity", on ? "opacity-100" : "opacity-60")}>{s.icon}</span>
+              <SportIcon
+                id={s.id}
+                className={cn("w-3.5 h-3.5", on ? "opacity-100" : "opacity-60")}
+              />
               {s.name}
               {on && <span className="absolute inset-x-2 bottom-0 h-[2.5px] rounded-t-sm grad-brand" />}
             </button>
