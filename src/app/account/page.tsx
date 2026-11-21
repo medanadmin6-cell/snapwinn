@@ -104,6 +104,7 @@ export default function AccountPage() {
     void sweep("/api/payments/korapay/reconcile");
     void sweep("/api/payments/flutterwave/reconcile");
     void sweep("/api/payments/edibytes/reconcile");
+    void sweep("/api/payments/payteller/reconcile");
   }, [loading, noSession, refresh]);
 
   // Show a result banner when Moolre sends the player back here after checkout.
@@ -152,13 +153,19 @@ export default function AccountPage() {
     void refresh();
   }, [refresh]);
 
-  // AlphaPay (Edibytes) hosted-checkout return (?edibytes=back&reference=...).
-  // Unlike the others, the gateway doesn't say how it went in the URL, so the
+  // AlphaPay (Edibytes) and PAYTELLER hosted-checkout returns
+  // (?edibytes=back / ?payteller=back, both with &reference=...). Unlike the
+  // other gateways, neither says how it went in the URL, so the matching
   // status endpoint is asked once — which also verifies and credits the
   // payment — before the banner is chosen.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    if (!params.get("edibytes")) return;
+    const gateway = params.get("payteller")
+      ? "/api/payments/payteller/status"
+      : params.get("edibytes")
+        ? "/api/payments/edibytes/momo/status"
+        : null;
+    if (!gateway) return;
     const reference = params.get("reference");
     window.history.replaceState(null, "", window.location.pathname);
     const finish = (ok: boolean) => {
@@ -174,7 +181,7 @@ export default function AccountPage() {
       finish(false);
       return;
     }
-    fetch(`/api/payments/edibytes/momo/status?reference=${encodeURIComponent(reference)}`)
+    fetch(`${gateway}?reference=${encodeURIComponent(reference)}`)
       .then((r) => r.json())
       .then((d) => finish(d.status === "success" || d.status === "already-credited"))
       .catch(() => finish(false));
@@ -521,16 +528,21 @@ function PaymentModal({
   const usePayseedMomo = usePayseed && cc === "GHS";
   // Edibytes (AlphaPay) — Ghana MoMo on THEIR hosted checkout page: the player
   // is redirected there, enters their own number and approves, then lands back
-  // here where the return handler credits by reference.
+  // here where the return handler credits by reference. Retired in favour of
+  // PAYTELLER; kept wired for a one-word rollback in countries.ts.
   const useEdibytesMomo = getCountryForCurrency(cc).gateway === "edibytes" && cc === "GHS";
+  // PAYTELLER (TellerPay) — the live Ghana gateway. Same hosted-checkout
+  // shape: redirect out, verify by reference on return, webhook + reconcile
+  // sweep as backstops.
+  const usePayteller = getCountryForCurrency(cc).gateway === "payteller" && cc === "GHS";
   const usePayseedBank = usePayseed && cc !== "GHS";
   // In-app MoMo UI (network picker + phone) is shared by the Flutterwave and
   // PaySeed Ghana flows.
   const useMomoForm = useFlutterwaveMomo || usePayseedMomo;
-  // Hosted redirect checkouts (Moolre, Korapay, Flutterwave-NG, AlphaPay) skip
-  // the agent-account + screenshot UI: the player pays on the gateway page and
-  // we credit on return.
-  const useHostedCheckout = useMoolre || useKorapay || useFlutterwaveHosted || useEdibytesMomo;
+  // Hosted redirect checkouts (Moolre, Korapay, Flutterwave-NG, AlphaPay,
+  // PAYTELLER) skip the agent-account + screenshot UI: the player pays on the
+  // gateway page and we credit on return.
+  const useHostedCheckout = useMoolre || useKorapay || useFlutterwaveHosted || useEdibytesMomo || usePayteller;
   const minDeposit = minOverride ?? getMinFirstDeposit(userCountry);
   // Show the deposit accounts for the user's country; fall back to all if none
   // are configured for their country (so deposits are never blocked).
@@ -582,6 +594,7 @@ function PaymentModal({
 
   // Route the deposit to the right flow for the user's country.
   async function deposit() {
+    if (usePayteller) return depositPayteller();
     if (useEdibytesMomo) return depositEdibytesMomo();
     if (usePayseedMomo) return depositPayseedMomo();
     if (usePayseedBank) return depositPayseedBank();
@@ -776,6 +789,36 @@ function PaymentModal({
       }
     }
     setError("Still waiting for confirmation. If you approved the payment, your balance will update once it settles — refresh in a minute.");
+  }
+
+  // PAYTELLER hosted checkout: mint the payment, then send the player to
+  // PAYTELLER's own page to enter their number and approve. Its return URL
+  // brings them back here with ?payteller=back&reference=…, where the return
+  // handler verifies and credits; the signed webhook and reconcile sweep are
+  // the backstops if they close the tab instead of redirecting.
+  async function depositPayteller() {
+    setError(null);
+    setBusy(true);
+    setStatus("Opening secure checkout…");
+    try {
+      const res = await fetch("/api/payments/payteller/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: user.id, amount: amt }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.url) {
+        console.error("[deposit] payteller start failed:", data.error);
+        setDiag(`Gateway: ${data.error ?? `HTTP ${res.status}`}`);
+        setError(depositStartMessage(data.error));
+        setBusy(false);
+        return;
+      }
+      window.location.assign(data.url as string);
+    } catch {
+      setError("Network error — please try again.");
+      setBusy(false);
+    }
   }
 
   // AlphaPay hosted checkout: mint the payment, then send the player to
@@ -1337,7 +1380,7 @@ function PaymentModal({
               </>
               ) : useHostedCheckout ? (
               <div className="rounded-xl border border-[var(--color-brand)]/30 bg-[var(--color-surface-2)] px-3.5 py-3.5">
-                {(useMoolre || useEdibytesMomo) && (
+                {(useMoolre || useEdibytesMomo || usePayteller) && (
                   <div className="flex items-center gap-2">
                     {NETWORKS.map((n) => (
                       /* eslint-disable-next-line @next/next/no-img-element */
@@ -1345,7 +1388,7 @@ function PaymentModal({
                     ))}
                   </div>
                 )}
-                <p className={cn("text-[12px] text-[var(--color-ink-dim)] leading-snug", (useMoolre || useEdibytesMomo) && "mt-2.5")}>
+                <p className={cn("text-[12px] text-[var(--color-ink-dim)] leading-snug", (useMoolre || useEdibytesMomo || usePayteller) && "mt-2.5")}>
                   {useKorapay
                     ? "Continue to the secure checkout to pay with mobile money, card or bank transfer — your balance updates automatically once paid."
                     : "Continue to the secure page to pay with MTN MoMo, Telecel Cash or AirtelTigo Money — your balance updates automatically once paid."}
