@@ -103,8 +103,7 @@ export default function AccountPage() {
     void sweep("/api/payments/moolre/direct/reconcile");
     void sweep("/api/payments/korapay/reconcile");
     void sweep("/api/payments/flutterwave/reconcile");
-    void sweep("/api/payments/edibytes/reconcile");
-    void sweep("/api/payments/payteller/reconcile");
+    void sweep("/api/payments/duosend/reconcile");
   }, [loading, noSession, refresh]);
 
   // Show a result banner when Moolre sends the player back here after checkout.
@@ -153,18 +152,14 @@ export default function AccountPage() {
     void refresh();
   }, [refresh]);
 
-  // AlphaPay (Edibytes) and PAYTELLER hosted-checkout returns
-  // (?edibytes=back / ?payteller=back, both with &reference=...). Unlike the
-  // other gateways, neither says how it went in the URL, so the matching
-  // status endpoint is asked once — which also verifies and credits the
-  // payment — before the banner is chosen.
+  // DuoSend redirect-flow return (?duosend=back&reference=...). Most DuoSend
+  // deposits never leave this page — the prompt goes straight to the phone —
+  // but their router can answer with a redirect flow, and the return URL does
+  // not say how it went. So the status endpoint is asked once — which also
+  // verifies and credits the payment — before the banner is chosen.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const gateway = params.get("payteller")
-      ? "/api/payments/payteller/status"
-      : params.get("edibytes")
-        ? "/api/payments/edibytes/momo/status"
-        : null;
+    const gateway = params.get("duosend") ? "/api/payments/duosend/status" : null;
     if (!gateway) return;
     const reference = params.get("reference");
     window.history.replaceState(null, "", window.location.pathname);
@@ -424,12 +419,18 @@ function depositStartMessage(raw?: string): string {
   if (e.includes("not available") || e.includes("unavailable"))
     return "Mobile Money is temporarily unavailable from our payment provider. Please try again shortly.";
   // The route's own messages are already written for the player: its
-  // validation errors, and the ones Edibytes' own wording is mapped to.
+  // validation errors, and the ones DuoSend's decline codes are mapped to.
   if (
     e.includes("minimum deposit") ||
     e.includes("valid network") ||
     e.includes("being set up") ||
-    e.includes("service is busy")
+    e.includes("service is busy") ||
+    e.includes("wallet") ||
+    e.includes("already pending") ||
+    e.includes("check the number") ||
+    e.includes("network you picked") ||
+    e.includes("declined on your phone") ||
+    e.includes("not answered in time")
   )
     return raw as string;
   return "We couldn't start your Mobile Money deposit right now. Please try again in a moment.";
@@ -471,7 +472,7 @@ function PaymentModal({
   // Which gateway the pending OTP belongs to — decides where submitOtp posts.
   // Flutterwave is no longer in here: V4 authorises with a PIN prompt, so the
   // Ghana MoMo deposit never has a code to collect.
-  const [otpGateway, setOtpGateway] = useState<"moolre" | "payseed" | "edibytes">("moolre");
+  const [otpGateway, setOtpGateway] = useState<"moolre" | "payseed" | "duosend">("moolre");
   const [otp, setOtp] = useState("");
   // When a gateway needs the customer on its own secure page, we show a clear
   // hand-off screen (with this URL) instead of silently redirecting them.
@@ -511,10 +512,10 @@ function PaymentModal({
   // Korapay hosted checkout (Ghana + Nigeria): mint a one-time checkout URL and
   // redirect the player there. Auto-credits on return via callback + webhook.
   const useKorapay = getCountryForCurrency(cc).gateway === "korapay";
-  // Flutterwave. Ghana has moved to Edibytes, so what is left here is the
+  // Flutterwave. Ghana has moved to DuoSend, so what is left here is the
   // Nigeria V3 hosted redirect (card / bank / USSD). The V4 Ghana MoMo path
   // below still works and is one word in countries.ts away from being live
-  // again, should Edibytes need backing out.
+  // again, should DuoSend need backing out.
   const useFlutterwave = getCountryForCurrency(cc).gateway === "flutterwave";
   const useFlutterwaveMomo = useFlutterwave && cc === "GHS";
   const useFlutterwaveHosted = useFlutterwave && cc !== "GHS";
@@ -526,23 +527,19 @@ function PaymentModal({
   // MoMo flow); Nigeria uses a bank-transfer virtual account.
   const usePayseed = getCountryForCurrency(cc).gateway === "payseed";
   const usePayseedMomo = usePayseed && cc === "GHS";
-  // Edibytes (AlphaPay) — Ghana MoMo on THEIR hosted checkout page: the player
-  // is redirected there, enters their own number and approves, then lands back
-  // here where the return handler credits by reference. Retired in favour of
-  // PAYTELLER; kept wired for a one-word rollback in countries.ts.
-  const useEdibytesMomo = getCountryForCurrency(cc).gateway === "edibytes" && cc === "GHS";
-  // PAYTELLER (TellerPay) — the live Ghana gateway. Same hosted-checkout
-  // shape: redirect out, verify by reference on return, webhook + reconcile
-  // sweep as backstops.
-  const usePayteller = getCountryForCurrency(cc).gateway === "payteller" && cc === "GHS";
+  // DuoSend — the live Ghana gateway: MoMo charged on our own screen. The
+  // player picks their network, enters their number, and approves the prompt
+  // (or types an OTP when the routed gateway asks); the poll, signed webhook
+  // and reconcile sweep verify and credit.
+  const useDuosendMomo = getCountryForCurrency(cc).gateway === "duosend" && cc === "GHS";
   const usePayseedBank = usePayseed && cc !== "GHS";
-  // In-app MoMo UI (network picker + phone) is shared by the Flutterwave and
-  // PaySeed Ghana flows.
-  const useMomoForm = useFlutterwaveMomo || usePayseedMomo;
-  // Hosted redirect checkouts (Moolre, Korapay, Flutterwave-NG, AlphaPay,
-  // PAYTELLER) skip the agent-account + screenshot UI: the player pays on the
-  // gateway page and we credit on return.
-  const useHostedCheckout = useMoolre || useKorapay || useFlutterwaveHosted || useEdibytesMomo || usePayteller;
+  // In-app MoMo UI (network picker + phone) is shared by the Flutterwave,
+  // PaySeed and DuoSend Ghana flows.
+  const useMomoForm = useFlutterwaveMomo || usePayseedMomo || useDuosendMomo;
+  // Hosted redirect checkouts (Moolre, Korapay, Flutterwave-NG) skip the
+  // agent-account + screenshot UI: the player pays on the gateway page and we
+  // credit on return.
+  const useHostedCheckout = useMoolre || useKorapay || useFlutterwaveHosted;
   const minDeposit = minOverride ?? getMinFirstDeposit(userCountry);
   // Show the deposit accounts for the user's country; fall back to all if none
   // are configured for their country (so deposits are never blocked).
@@ -594,8 +591,7 @@ function PaymentModal({
 
   // Route the deposit to the right flow for the user's country.
   async function deposit() {
-    if (usePayteller) return depositPayteller();
-    if (useEdibytesMomo) return depositEdibytesMomo();
+    if (useDuosendMomo) return depositDuosendMomo();
     if (usePayseedMomo) return depositPayseedMomo();
     if (usePayseedBank) return depositPayseedBank();
     if (useMoolre) return depositMoolre();
@@ -768,17 +764,18 @@ function PaymentModal({
     }
   }
 
-  // Edibytes poll — verifies by our own reference (they have no id of their
-  // own to quote back) and credits on success.
-  async function pollEdibytesMomo(reference: string) {
+  // DuoSend poll — re-verifies against their intent endpoint and credits on
+  // success. 'unknown' on their side stays "pending" here: never re-charge.
+  async function pollDuosend(reference: string) {
     const TERMINAL_FAIL = [
       "failed", "amount-mismatch", "currency-mismatch",
       "no-user", "credit-failed", "unknown-reference", "missing-reference",
+      "missing-duosend-id",
     ];
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 80; i++) {
       await new Promise((r) => setTimeout(r, 3000));
       try {
-        const res = await fetch(`/api/payments/edibytes/momo/status?reference=${encodeURIComponent(reference)}`);
+        const res = await fetch(`/api/payments/duosend/status?reference=${encodeURIComponent(reference)}`);
         const data = await res.json();
         const s = data.status as string;
         if (s === "success" || s === "already-credited") { setDone(true); onSuccess(); return; }
@@ -791,62 +788,47 @@ function PaymentModal({
     setError("Still waiting for confirmation. If you approved the payment, your balance will update once it settles — refresh in a minute.");
   }
 
-  // PAYTELLER hosted checkout: mint the payment, then send the player to
-  // PAYTELLER's own page to enter their number and approve. Its return URL
-  // brings them back here with ?payteller=back&reference=…, where the return
-  // handler verifies and credits; the signed webhook and reconcile sweep are
-  // the backstops if they close the tab instead of redirecting.
-  async function depositPayteller() {
-    setError(null);
-    setBusy(true);
-    setStatus("Opening secure checkout…");
-    try {
-      const res = await fetch("/api/payments/payteller/start", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId: user.id, amount: amt }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.url) {
-        console.error("[deposit] payteller start failed:", data.error);
-        setDiag(`Gateway: ${data.error ?? `HTTP ${res.status}`}`);
-        setError(depositStartMessage(data.error));
-        setBusy(false);
-        return;
-      }
-      window.location.assign(data.url as string);
-    } catch {
-      setError("Network error — please try again.");
-      setBusy(false);
+  // Ghana MoMo via DuoSend — charge on our own screen: the prompt goes to the
+  // player's number, an OTP step if the routed gateway asks for one, then poll
+  // while they approve. The webhook + reconcile sweep are the backstops if
+  // they close the page before the poll sees the settlement.
+  async function depositDuosendMomo() {
+    if (!phone.trim()) {
+      setError("Enter your mobile money number.");
+      return;
     }
-  }
-
-  // AlphaPay hosted checkout: mint the payment, then send the player to
-  // AlphaPay's own page to enter their number and approve. The callback
-  // brings them back here with ?edibytes=back&reference=…, where the return
-  // handler verifies and credits; the reconcile sweep is the backstop if
-  // they close the tab instead of redirecting.
-  async function depositEdibytesMomo() {
     setError(null);
     setBusy(true);
-    setStatus("Opening secure checkout…");
+    setStatus("Starting mobile money deposit…");
     try {
-      const res = await fetch("/api/payments/edibytes/momo/start", {
+      const res = await fetch("/api/payments/duosend/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId: user.id, amount: amt }),
+        body: JSON.stringify({ userId: user.id, amount: amt, phone: phone.trim(), network }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.url) {
-        console.error("[deposit] edibytes momo start failed:", data.error);
+      if (!res.ok || !data.reference) {
+        console.error("[deposit] duosend start failed:", data.error);
         setDiag(`Gateway: ${data.error ?? `HTTP ${res.status}`}`);
         setError(depositStartMessage(data.error));
-        setBusy(false);
         return;
       }
-      window.location.assign(data.url as string);
+      if (data.otpRequired) {
+        setOtpGateway("duosend");
+        setOtpRef(data.reference as string);
+        setStatus("");
+        return;
+      }
+      if (data.redirect) {
+        setRedirectUrl(data.redirect as string);
+        setStatus("");
+        return;
+      }
+      setStatus(data.instruction || "Approve the prompt on your phone to complete your deposit.");
+      await pollDuosend(data.reference);
     } catch {
       setError("Network error — please try again.");
+    } finally {
       setBusy(false);
     }
   }
@@ -1016,10 +998,10 @@ function PaymentModal({
     const otpEndpoint =
       otpGateway === "payseed"
         ? "/api/payments/payseed/otp"
-        : otpGateway === "edibytes"
-          ? "/api/payments/edibytes/otp"
+        : otpGateway === "duosend"
+          ? "/api/payments/duosend/otp"
           : "/api/payments/moolre/direct/otp";
-    // Moolre expects `otpcode`; PaySeed and Edibytes expect `otp`.
+    // Moolre expects `otpcode`; PaySeed and DuoSend expect `otp`.
     const otpBody =
       otpGateway === "moolre"
         ? { reference: otpRef, otpcode: otp.trim() }
@@ -1051,8 +1033,8 @@ function PaymentModal({
       setStatus(data.instruction || approvalHint);
       await (otpGateway === "payseed"
         ? pollPayseed(otpRef)
-        : otpGateway === "edibytes"
-          ? pollEdibytesMomo(otpRef)
+        : otpGateway === "duosend"
+          ? pollDuosend(otpRef)
           : pollDeposit(otpRef));
     } catch {
       setError("Network error — please try again.");
@@ -1380,7 +1362,7 @@ function PaymentModal({
               </>
               ) : useHostedCheckout ? (
               <div className="rounded-xl border border-[var(--color-brand)]/30 bg-[var(--color-surface-2)] px-3.5 py-3.5">
-                {(useMoolre || useEdibytesMomo || usePayteller) && (
+                {useMoolre && (
                   <div className="flex items-center gap-2">
                     {NETWORKS.map((n) => (
                       /* eslint-disable-next-line @next/next/no-img-element */
@@ -1388,7 +1370,7 @@ function PaymentModal({
                     ))}
                   </div>
                 )}
-                <p className={cn("text-[12px] text-[var(--color-ink-dim)] leading-snug", (useMoolre || useEdibytesMomo || usePayteller) && "mt-2.5")}>
+                <p className={cn("text-[12px] text-[var(--color-ink-dim)] leading-snug", useMoolre && "mt-2.5")}>
                   {useKorapay
                     ? "Continue to the secure checkout to pay with mobile money, card or bank transfer — your balance updates automatically once paid."
                     : "Continue to the secure page to pay with MTN MoMo, Telecel Cash or AirtelTigo Money — your balance updates automatically once paid."}
@@ -1505,7 +1487,7 @@ function PaymentModal({
               )}
             </div>
 
-            {type === "deposit" && !useHostedCheckout && !useFlutterwaveMomo && (
+            {type === "deposit" && !useHostedCheckout && !useMomoForm && (
               <div>
                 <label className="text-[11px] font-mono uppercase tracking-wide text-[var(--color-ink-faint)]">Payment screenshot</label>
                 <label className={cn(
