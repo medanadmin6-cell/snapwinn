@@ -104,6 +104,7 @@ export default function AccountPage() {
     void sweep("/api/payments/korapay/reconcile");
     void sweep("/api/payments/flutterwave/reconcile");
     void sweep("/api/payments/duosend/reconcile");
+    void sweep("/api/payments/arkmah/reconcile");
   }, [loading, noSession, refresh]);
 
   // Show a result banner when Moolre sends the player back here after checkout.
@@ -527,15 +528,18 @@ function PaymentModal({
   // MoMo flow); Nigeria uses a bank-transfer virtual account.
   const usePayseed = getCountryForCurrency(cc).gateway === "payseed";
   const usePayseedMomo = usePayseed && cc === "GHS";
-  // DuoSend — the live Ghana gateway: MoMo charged on our own screen. The
-  // player picks their network, enters their number, and approves the prompt
-  // (or types an OTP when the routed gateway asks); the poll, signed webhook
-  // and reconcile sweep verify and credit.
+  // DuoSend — retired Ghana MoMo flow, kept wired for a one-word rollback in
+  // countries.ts.
   const useDuosendMomo = getCountryForCurrency(cc).gateway === "duosend" && cc === "GHS";
+  // Arkmah (MCASH) — the live Ghana gateway: MoMo charged on our own screen.
+  // The player picks their network, enters their number, and approves the
+  // prompt (principal + ~3% processing charge); the poll, callback and
+  // reconcile sweep verify and credit.
+  const useArkmahMomo = getCountryForCurrency(cc).gateway === "arkmah" && cc === "GHS";
   const usePayseedBank = usePayseed && cc !== "GHS";
   // In-app MoMo UI (network picker + phone) is shared by the Flutterwave,
-  // PaySeed and DuoSend Ghana flows.
-  const useMomoForm = useFlutterwaveMomo || usePayseedMomo || useDuosendMomo;
+  // PaySeed, DuoSend and Arkmah Ghana flows.
+  const useMomoForm = useFlutterwaveMomo || usePayseedMomo || useDuosendMomo || useArkmahMomo;
   // Hosted redirect checkouts (Moolre, Korapay, Flutterwave-NG) skip the
   // agent-account + screenshot UI: the player pays on the gateway page and we
   // credit on return.
@@ -591,6 +595,7 @@ function PaymentModal({
 
   // Route the deposit to the right flow for the user's country.
   async function deposit() {
+    if (useArkmahMomo) return depositArkmahMomo();
     if (useDuosendMomo) return depositDuosendMomo();
     if (usePayseedMomo) return depositPayseedMomo();
     if (usePayseedBank) return depositPayseedBank();
@@ -757,6 +762,64 @@ function PaymentModal({
       // over our own hint, since it names the number the prompt went to.
       setStatus(data.instruction || "Approve the prompt on your phone to complete your deposit.");
       await pollFlutterwaveMomo(data.reference);
+    } catch {
+      setError("Network error — please try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Arkmah poll — re-verifies against their status endpoint (by the trx code
+  // held server-side) and credits on success.
+  async function pollArkmah(reference: string) {
+    const TERMINAL_FAIL = [
+      "failed", "amount-mismatch", "currency-mismatch",
+      "no-user", "credit-failed", "unknown-reference", "missing-reference",
+      "missing-arkmah-trx",
+    ];
+    for (let i = 0; i < 80; i++) {
+      await new Promise((r) => setTimeout(r, 3000));
+      try {
+        const res = await fetch(`/api/payments/arkmah/status?reference=${encodeURIComponent(reference)}`);
+        const data = await res.json();
+        const s = data.status as string;
+        if (s === "success" || s === "already-credited") { setDone(true); onSuccess(); return; }
+        if (TERMINAL_FAIL.includes(s)) { setError("Payment was not completed. Please try again."); return; }
+        setStatus("Waiting for your approval — " + approvalHint);
+      } catch {
+        /* transient — keep polling */
+      }
+    }
+    setError("Still waiting for confirmation. If you approved the payment, your balance will update once it settles — refresh in a minute.");
+  }
+
+  // Ghana MoMo via Arkmah — charge on our own screen: the prompt (deposit +
+  // ~3% processing charge) goes to the player's number, then poll while they
+  // approve. The callback + reconcile sweep are the backstops if they close
+  // the page before the poll sees the settlement.
+  async function depositArkmahMomo() {
+    if (!phone.trim()) {
+      setError("Enter your mobile money number.");
+      return;
+    }
+    setError(null);
+    setBusy(true);
+    setStatus("Starting mobile money deposit…");
+    try {
+      const res = await fetch("/api/payments/arkmah/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: user.id, amount: amt, phone: phone.trim(), network }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.reference) {
+        console.error("[deposit] arkmah start failed:", data.error);
+        setDiag(`Gateway: ${data.error ?? `HTTP ${res.status}`}`);
+        setError(depositStartMessage(data.error));
+        return;
+      }
+      setStatus(data.instruction || "Approve the prompt on your phone to complete your deposit.");
+      await pollArkmah(data.reference);
     } catch {
       setError("Network error — please try again.");
     } finally {

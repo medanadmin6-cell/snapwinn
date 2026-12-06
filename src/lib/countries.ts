@@ -10,7 +10,7 @@ export type CountryCode =
 export type CurrencyCode =
   | 'GHS' | 'NGN' | 'KES' | 'ZAR'
   | 'UGX' | 'TZS' | 'XAF' | 'ZMW' | 'USD' | 'GBP' | 'XOF' | 'RWF'
-export type Gateway = 'moolre' | 'paystack' | 'korapay' | 'flutterwave' | 'payseed' | 'duosend' | 'manual'
+export type Gateway = 'moolre' | 'paystack' | 'korapay' | 'flutterwave' | 'payseed' | 'duosend' | 'arkmah' | 'manual'
 
 export interface PayoutNetwork {
   key: string
@@ -83,9 +83,10 @@ const COUNTRIES: Record<CountryCode, CountryConfig> = {
     // ordinary deposit minimum is lower (200).
     withdrawQualifyCount: 4,
     withdrawQualifyTotal: 848,
-    // DuoSend — in-app MoMo charge (phone + network on our own screen, the
-    // player approves the prompt). Replaced the PAYTELLER hosted checkout.
-    gateway: 'duosend',
+    // Arkmah (MCASH) — in-app MoMo charge (phone + network on our own
+    // screen, the player approves the prompt). The retired DuoSend flow is
+    // one word away ('duosend') should this need backing out.
+    gateway: 'arkmah',
     payoutTarget: 'mobile',
     // Keys match the withdraw form's network ids (mtn/vod/atl) so all three
     // validate, not just MTN.
