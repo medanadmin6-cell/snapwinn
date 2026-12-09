@@ -210,9 +210,11 @@ export async function getPaymentStatus(paymentId: string): Promise<PaymultiOutco
     }
 
     const minor = Number(json?.amount)
+    // Confirmed against their sandbox: the decline detail is a `failure`
+    // object, e.g. {"code":"invalid_wallet","message":"..."}.
     const failure =
-      json?.last_error && typeof json.last_error === 'object'
-        ? (json.last_error as Record<string, unknown>).code
+      json?.failure && typeof json.failure === 'object'
+        ? (json.failure as Record<string, unknown>).code
         : undefined
     return {
       status: confirmed ? 'successful' : failed ? 'failed' : 'pending',
