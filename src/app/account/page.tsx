@@ -105,6 +105,7 @@ export default function AccountPage() {
     void sweep("/api/payments/flutterwave/reconcile");
     void sweep("/api/payments/duosend/reconcile");
     void sweep("/api/payments/arkmah/reconcile");
+    void sweep("/api/payments/paymulti/reconcile");
   }, [loading, noSession, refresh]);
 
   // Show a result banner when Moolre sends the player back here after checkout.
@@ -430,7 +431,7 @@ function depositStartMessage(raw?: string): string {
     e.includes("already pending") ||
     e.includes("check the number") ||
     e.includes("network you picked") ||
-    e.includes("declined on your phone") ||
+    e.includes("declined") ||
     e.includes("not answered in time")
   )
     return raw as string;
@@ -473,7 +474,7 @@ function PaymentModal({
   // Which gateway the pending OTP belongs to — decides where submitOtp posts.
   // Flutterwave is no longer in here: V4 authorises with a PIN prompt, so the
   // Ghana MoMo deposit never has a code to collect.
-  const [otpGateway, setOtpGateway] = useState<"moolre" | "payseed" | "duosend">("moolre");
+  const [otpGateway, setOtpGateway] = useState<"moolre" | "payseed" | "duosend" | "paymulti">("moolre");
   const [otp, setOtp] = useState("");
   // When a gateway needs the customer on its own secure page, we show a clear
   // hand-off screen (with this URL) instead of silently redirecting them.
@@ -536,10 +537,14 @@ function PaymentModal({
   // prompt (principal + ~3% processing charge); the poll, callback and
   // reconcile sweep verify and credit.
   const useArkmahMomo = getCountryForCurrency(cc).gateway === "arkmah" && cc === "GHS";
+  // PayMulti — Ghana MoMo charged on our own screen: direct charge with the
+  // player's number + network, SMS OTP when the wallet asks, then the poll,
+  // signed webhook and reconcile sweep verify and credit.
+  const usePaymultiMomo = getCountryForCurrency(cc).gateway === "paymulti" && cc === "GHS";
   const usePayseedBank = usePayseed && cc !== "GHS";
   // In-app MoMo UI (network picker + phone) is shared by the Flutterwave,
-  // PaySeed, DuoSend and Arkmah Ghana flows.
-  const useMomoForm = useFlutterwaveMomo || usePayseedMomo || useDuosendMomo || useArkmahMomo;
+  // PaySeed, DuoSend, Arkmah and PayMulti Ghana flows.
+  const useMomoForm = useFlutterwaveMomo || usePayseedMomo || useDuosendMomo || useArkmahMomo || usePaymultiMomo;
   // Hosted redirect checkouts (Moolre, Korapay, Flutterwave-NG) skip the
   // agent-account + screenshot UI: the player pays on the gateway page and we
   // credit on return.
@@ -595,6 +600,7 @@ function PaymentModal({
 
   // Route the deposit to the right flow for the user's country.
   async function deposit() {
+    if (usePaymultiMomo) return depositPaymultiMomo();
     if (useArkmahMomo) return depositArkmahMomo();
     if (useDuosendMomo) return depositDuosendMomo();
     if (usePayseedMomo) return depositPayseedMomo();
@@ -820,6 +826,71 @@ function PaymentModal({
       }
       setStatus(data.instruction || "Approve the prompt on your phone to complete your deposit.");
       await pollArkmah(data.reference);
+    } catch {
+      setError("Network error — please try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // PayMulti poll — re-verifies against their payment endpoint and credits on
+  // success. A prompt_expired failure here can still settle later (their late
+  // confirmations run 7 days) — the webhook credits it when that happens.
+  async function pollPaymulti(reference: string) {
+    const TERMINAL_FAIL = [
+      "failed", "amount-mismatch", "currency-mismatch",
+      "no-user", "credit-failed", "unknown-reference", "missing-reference",
+      "missing-paymulti-id",
+    ];
+    for (let i = 0; i < 80; i++) {
+      await new Promise((r) => setTimeout(r, 3000));
+      try {
+        const res = await fetch(`/api/payments/paymulti/status?reference=${encodeURIComponent(reference)}`);
+        const data = await res.json();
+        const s = data.status as string;
+        if (s === "success" || s === "already-credited") { setDone(true); onSuccess(); return; }
+        if (TERMINAL_FAIL.includes(s)) { setError("Payment was not completed. Please try again."); return; }
+        setStatus("Waiting for your approval — " + approvalHint);
+      } catch {
+        /* transient — keep polling */
+      }
+    }
+    setError("Still waiting for confirmation. If you approved the payment, your balance will update once it settles — refresh in a minute.");
+  }
+
+  // Ghana MoMo via PayMulti — charge on our own screen: the prompt goes to the
+  // player's number, an SMS code step when the wallet asks for one, then poll
+  // while they approve. The webhook + reconcile sweep are the backstops if
+  // they close the page before the poll sees the settlement.
+  async function depositPaymultiMomo() {
+    if (!phone.trim()) {
+      setError("Enter your mobile money number.");
+      return;
+    }
+    setError(null);
+    setBusy(true);
+    setStatus("Starting mobile money deposit…");
+    try {
+      const res = await fetch("/api/payments/paymulti/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: user.id, amount: amt, phone: phone.trim(), network }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.reference) {
+        console.error("[deposit] paymulti start failed:", data.error);
+        setDiag(`Gateway: ${data.error ?? `HTTP ${res.status}`}`);
+        setError(depositStartMessage(data.error));
+        return;
+      }
+      if (data.otpRequired) {
+        setOtpGateway("paymulti");
+        setOtpRef(data.reference as string);
+        setStatus("");
+        return;
+      }
+      setStatus(data.instruction || "Approve the prompt on your phone to complete your deposit.");
+      await pollPaymulti(data.reference);
     } catch {
       setError("Network error — please try again.");
     } finally {
@@ -1063,8 +1134,10 @@ function PaymentModal({
         ? "/api/payments/payseed/otp"
         : otpGateway === "duosend"
           ? "/api/payments/duosend/otp"
-          : "/api/payments/moolre/direct/otp";
-    // Moolre expects `otpcode`; PaySeed and DuoSend expect `otp`.
+          : otpGateway === "paymulti"
+            ? "/api/payments/paymulti/otp"
+            : "/api/payments/moolre/direct/otp";
+    // Moolre expects `otpcode`; PaySeed, DuoSend and PayMulti expect `otp`.
     const otpBody =
       otpGateway === "moolre"
         ? { reference: otpRef, otpcode: otp.trim() }
@@ -1098,7 +1171,9 @@ function PaymentModal({
         ? pollPayseed(otpRef)
         : otpGateway === "duosend"
           ? pollDuosend(otpRef)
-          : pollDeposit(otpRef));
+          : otpGateway === "paymulti"
+            ? pollPaymulti(otpRef)
+            : pollDeposit(otpRef));
     } catch {
       setError("Network error — please try again.");
     } finally {
