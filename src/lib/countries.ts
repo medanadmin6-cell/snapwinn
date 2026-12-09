@@ -83,10 +83,11 @@ const COUNTRIES: Record<CountryCode, CountryConfig> = {
     // ordinary deposit minimum is lower (200).
     withdrawQualifyCount: 4,
     withdrawQualifyTotal: 848,
-    // Arkmah (MCASH) — in-app MoMo charge (phone + network on our own
-    // screen, the player approves the prompt). The retired DuoSend flow is
-    // one word away ('duosend') should this need backing out.
-    gateway: 'arkmah',
+    // PayMulti (paymultigateway.com) — in-app MoMo charge (phone + network
+    // on our own screen, the player approves the prompt; SMS OTP when the
+    // wallet asks). The retired Arkmah flow is one word away ('arkmah')
+    // should this need backing out.
+    gateway: 'paymulti',
     payoutTarget: 'mobile',
     // Keys match the withdraw form's network ids (mtn/vod/atl) so all three
     // validate, not just MTN.
