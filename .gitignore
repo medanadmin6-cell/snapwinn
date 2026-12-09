@@ -53,3 +53,6 @@ next-env.d.ts
 .edi*
 .pend.json
 .refs.txt
+
+.env*
+.vercel.bak*
